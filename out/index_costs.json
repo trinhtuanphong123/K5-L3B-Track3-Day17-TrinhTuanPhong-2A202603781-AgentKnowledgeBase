@@ -49,5 +49,16 @@
     "output_tokens": 69926,
     "llm_seconds": 1002.6,
     "cost_usd": 0.1557
+  },
+  "global": {
+    "communities": 77,
+    "concept_nodes": 1133,
+    "size_max": 49,
+    "size_median": 10,
+    "calls": 77,
+    "input_tokens": 82025,
+    "output_tokens": 30758,
+    "llm_seconds": 455.1,
+    "cost_usd": 0.082
   }
 }

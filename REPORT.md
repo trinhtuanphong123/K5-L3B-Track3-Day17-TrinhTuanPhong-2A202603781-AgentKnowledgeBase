@@ -150,6 +150,30 @@ Dán bảng chính từ `out/benchmark.md` (`25` câu · `MODEL_STRONG=openai/gp
 
 **Giới hạn của kết quả:** n=25 (có loại chỉ 1–2 câu: `conflict` n=1, `aggregation` n=2) nên mỗi câu là 4% accuracy; ngoài `flat − wiki` (+16%, CI `[+4%, +30%]`), mọi chênh lệch đều có bootstrap CI chứa 0. Chỉ chạy một lần với cache, nên không đo được độ dao động do sampling của LLM. Judge dùng cùng model với generator và đã chấm lệch ít nhất 1/5 câu kiểm tay. Giá token là giá thật (`0.4/1.6` và `0.15/0.6` USD/1M, ghi theo từng dòng), nhưng tỉ lệ chi phí giữa các hệ thống sẽ đổi nếu dùng model khác. Corpus là bộ tài liệu SDK hư cấu 110 trang, nhỏ hơn nhiều so với tài liệu thật.
 
+## Bonus — Global summaries (community reports kiểu GraphRAG)
+
+**Cài đặt** (`kb/global_rag.py`; `python -m kb.global_rag --build`, rồi `python -m kb.benchmark --systems global,global_hybrid`):
+- *Cộng đồng:* Louvain (`networkx`, `seed=42`) trên đồ thị vô hướng gồm node khái niệm và node trang: cạnh llm-layer nặng 1, `RELATED` 0.5, `MENTIONED_IN` 0.3; cộng đồng > 60 node được tách thêm một tầng, bỏ cộng đồng < 3 node. Chỉ dùng cạnh fact thì đồ thị quá thưa (941 cạnh cho 1,079 node, 148 cụm chỉ 2 node, và các node centrality không thuộc cộng đồng nào); thêm trang làm "text unit" đồng xuất hiện như paper thì được **77 cộng đồng phủ 1,077/1,133 node** (lớn nhất 49, median 10).
+- *Community report:* mỗi cộng đồng 1 lời gọi strong (≤ 60 fact có evidence + note của ≤ 4 trang nguồn) → tiêu đề, tóm tắt, 5–12 finding có `[slug]`. Phí index: **77 calls, 82,025 / 30,758 token, $0.082** (`out/index_costs.json` → `global`).
+- *Global search (map-reduce):* BM25 chọn 6 report gần nhất → map song song bằng fast tier (mỗi report → các điểm có điểm số 0–100) → reduce 20 điểm tốt nhất qua đúng `generate()` dùng chung. Khác paper: paper map qua *mọi* report; ở đây BM25 lọc trước để không phải tốn ~77 lời gọi mỗi câu. `global_hybrid` = các điểm của cộng đồng + top-6 chunk của flat.
+
+| system | accuracy | recall | aggregation | conflict | single_hop | calls | latency (s) | cost / q |
+|---|---|---|---|---|---|---|---|---|
+| flat | 96% | 93% | 75% | 50% | 100% | 1.0 | 2.68 | $0.0005 |
+| global | 66% | 61% | **25%** | **100%** | 62% | 6.8 | 14.28 | $0.0007 |
+| global_hybrid | 98% | 93% | 75% | **100%** | 100% | 7.0 | 15.14 | $0.0011 |
+
+**Kết quả trên câu `aggregation` — không cải thiện:**
+- `q07`: `global` = `global_hybrid` = 0.5, giống flat. Report cộng đồng centrality gom đúng 43 node (Degree, Closeness, Betweenness, PageRank, EigenCentrality…) và đầu vào *có* fact `Betweenness centrality -[CONFIGURED_BY]-> directed:true`, nhưng finding được viết ra chỉ còn "PageRank… (directed:true)" và "EigenCentrality ignores link direction" — **bước tóm tắt đã làm rơi đúng chi tiết câu hỏi cần**.
+- `q21`: `global` = 0.0 ("The documentation does not cover this."): report WebGL chỉ còn "Punjabi and Tamil" vì note trang (`page_notes.json`) đã rút danh sách 17 ngôn ngữ còn 2 từ trước; tóm tắt chồng lên tóm tắt thì mất liệt kê. `global_hybrid` = 1.0 nhưng hoàn toàn nhờ chunk của flat (liệt kê đủ 17 ngôn ngữ).
+- Lý do chung: hai câu `aggregation` ở đây là *liệt kê chi tiết trong một trang*, trong khi global search của paper hợp với câu hỏi "chủ đề chính của cả kho" (query-focused summarization). Community report nén thông tin, nên mất đúng phần liệt kê.
+
+**Phát hiện ngoài dự kiến — `conflict`:** cả `global` lẫn `global_hybrid` đạt 1.0 ở `q11`, hệ duy nhất ngoài wiki. Bước map gom điểm từ *nhiều* cộng đồng khác nhau (một report nói cần PDFKit, report khác trích `graph-nexus-installing-using-graph-nexus-with-plain-javascript` nói không cần dependency), nên hai phía cùng có mặt trong context và generator viết thẳng *"These statements contradict each other."* — cùng cơ chế với wiki: gộp tri thức từ nhiều nguồn trước khi trả lời.
+
+**Cái giá:** `global` từ chối sai 5 câu có đáp án (`q01`, `q04`, `q16`, `q21`, `q22`) vì 6 report được chọn không chứa chi tiết cần, nên `single_hop` rơi xuống 62%. Cả hai biến thể chậm ~5.5× flat (14–15s, 7 lời gọi/câu). `global_hybrid` bằng hybrid về accuracy (98%, chênh flat +2% = 1 câu, nằm trong nhiễu như mục 7) nhưng đắt hơn flat 2.2× mỗi câu cộng $0.082 phí index → theo công thức hoà vốn ở mục 7.3 cũng không bao giờ hoà vốn.
+
+**Bonus "graph thắng có lý do" — không đạt, và không thể đạt trên bộ câu này:** trên nhóm `multi_hop + cross_component + conflict` (8 câu) flat đã 93.8% (7.5/8), nên trần tối đa của bất kỳ hệ nào là +6.25 điểm, không thể chạm ngưỡng +15. Thực tế graph 87.5%, hybrid 93.8%, `global_hybrid` 100% (+6.25, chỉ nhờ `q11`).
+
 ## 8. Khuyến nghị
 
 > *"Với một bộ tài liệu SDK thật của công ty, tôi sẽ chọn **flat RAG (heading chunks + BM25) làm mặc định, kèm agentic loop làm fallback khi bước judge báo chưa đủ ngữ cảnh**, vì trên corpus này flat đã đạt 96% với chi phí rẻ nhất ($0.0005/câu, 1 call, 2.68s), không cần index."*
