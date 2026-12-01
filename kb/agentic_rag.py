@@ -84,9 +84,33 @@ def _context(evidence: dict[str, dict]) -> str:
 def judge(question: str, evidence: dict[str, dict], history: list[dict]) -> dict:
     """Ask the fast model for a sufficiency verdict + next action. Always returns a dict with
     keys sufficient (bool), missing (str), action (str), arg (str)."""
-    # Part 3 — TODO: build the prompt (question, evidence, previous actions), call llm.chat with
-    raise NotImplementedError("TODO(Part 3): build the prompt (question, evidence, previous actions), call llm.chat with")
+    slugs = ", ".join(sorted({c["slug"] for c in evidence.values() if c.get("slug")})) or "(none)"
+    prev = "; ".join(f"{h['action']}({h['arg']})" for h in history) or "(none)"
+    ctx = _context(evidence) or "(none)"
 
+    prompt = (
+        f"Question: {question}\n\n"
+        f"Pages already seen: {slugs}\n"
+        f"Previous actions (do NOT repeat): {prev}\n\n"
+        f"Evidence:\n{ctx}"
+    )
+
+    raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="fast", max_tokens=250)
+    data = llm.parse_json(raw, default={})
+    if not isinstance(data, dict):
+        data = {}
+
+    sufficient = bool(data.get("sufficient", False))
+    action = str(data.get("action", "answer")).strip()
+    if sufficient or action not in TOOLS:
+        action = "answer"
+
+    return {
+        "sufficient": sufficient,
+        "missing": str(data.get("missing", "") or ""),
+        "action": action,
+        "arg": str(data.get("arg", "") or "").strip(),
+    }
 
 def answer(question: str, max_steps: int = 4) -> dict:
     """Run the loop. Returns {answer, pages, steps, sufficient, trace, context_tokens}.
@@ -98,10 +122,40 @@ def answer(question: str, max_steps: int = 4) -> dict:
     3. generate(question, context). Record whether the last verdict was sufficient: that is the
        signal for *selective generation* (you may abstain when it is False).
     """
-    # Part 3 — TODO: implement the loop described above
-    raise NotImplementedError("TODO(Part 3): implement the loop described above")
+    evidence = {it["id"]: it for it in tool_search(question)}
+    trace: list[dict] = []
 
+    for _ in range(max_steps):
+        v = judge(question, evidence, trace)
+        trace.append(v)
 
+        if v["action"] == "answer" or not v["arg"]:
+            break
+
+        items = TOOLS[v["action"]](v["arg"])
+        new = [it for it in items if it["id"] not in evidence]
+        v["added"] = [it["id"] for it in new]
+        if not new:
+            break
+
+        for it in new:
+            evidence[it["id"]] = it
+
+    ctx = _context(evidence)
+    ans = generate(question, ctx)
+    pages = list(dict.fromkeys(it["slug"] for it in evidence.values()))
+    sufficient = bool(trace[-1]["sufficient"]) if trace else False
+
+    return {
+        "answer": ans,
+        "pages": pages,
+        "steps": len(trace),
+        "sufficient": sufficient,
+        "trace": trace,
+        "context_tokens": llm.approx_tokens(ctx),
+    }
+
+    
 if __name__ == "__main__":
     q = " ".join(sys.argv[1:]) or "Can I use the 3D view together with map mode?"
     out = answer(q)

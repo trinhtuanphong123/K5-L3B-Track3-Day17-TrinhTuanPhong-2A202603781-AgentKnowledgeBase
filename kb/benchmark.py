@@ -43,9 +43,10 @@ def load_questions() -> list[dict]:
 def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
-    # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
-
+    if not gold:
+        return None
+    gold_set = set(gold)
+    return len(set(pages) & gold_set) / len(gold_set)
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
 Reply with one JSON object: {"score": 0 | 0.5 | 1, "reason": "<one sentence>"}.
@@ -64,9 +65,36 @@ def judge(q: dict, answer: str) -> dict:
     """LLM-as-judge on the strong tier. Returns {"score": float in {0, 0.5, 1}, "reason": str}.
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
-    # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    if q.get("type") == "unanswerable" and ABSTAIN in (answer or "").lower():
+        return {"score": 1.0, "reason": "correctly abstained"}
 
+    exp = q.get("expected", "")
+    if isinstance(exp, list):
+        exp_txt = "\n- ".join(str(x) for x in exp)
+    else:
+        exp_txt = str(exp)
+
+    prompt = (
+        f"Question: {q['question']}\n\n"
+        f"Reference answer:\n- {exp_txt}\n\n"
+        f"Candidate answer:\n{answer}"
+    )
+
+    raw = llm.chat(prompt, system=JUDGE_SYSTEM, tier="strong", max_tokens=200)
+    data = llm.parse_json(raw, default={})
+    if not isinstance(data, dict):
+        data = {}
+
+    try:
+        s = float(data.get("score", 0.0))
+    except (TypeError, ValueError):
+        s = 0.0
+
+    score = min((0.0, 0.5, 1.0), key=lambda a: abs(a - s))
+    return {
+        "score": float(score),
+        "reason": str(data.get("reason") or "").strip(),
+    }
 
 # --------------------------------------------------------------------------- run
 def run_one(system: str, fn, q: dict) -> dict:
